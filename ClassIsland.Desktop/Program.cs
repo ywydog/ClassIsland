@@ -16,14 +16,16 @@ using Avalonia.Media;
 using ClassIsland.Core;
 using ClassIsland.Core.Services;
 using ClassIsland.Extensions;
+using ClassIsland.Helpers;
 using ClassIsland.Models;
 using ClassIsland.Platforms.Abstraction;
 using ClassIsland.Shared.Helpers;
 using Pastel;
 using System.Runtime.InteropServices;
-using System.Reflection;
-using Avalonia.Platform;
 using ClassIsland.Desktop.Services.Platform;
+using ClassIsland.Core.Abstractions.Services;
+using ClassIsland.Platforms.Abstraction.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 
 namespace ClassIsland.Desktop;
@@ -51,6 +53,7 @@ class Program
         var r =  AppBuilder.Configure<App>(() =>
             {
                 var app = buildApp();
+                app.ConfigurePlatformServices = ConfigurePlatformServices;
 #if Platforms_Windows
                 app.OperatingSystem = "windows";
 #endif
@@ -63,6 +66,10 @@ class Program
                 app.Initialized += (_, _) => postInit();
                 app.AppStopping += (_, _) => stopTokenSource.Cancel();
                 return app;
+            })
+            .With(new SkiaOptions
+            {
+                MaxGpuResourceSizeBytes = SkiaGpuCacheHelper.SizeBytes
             })
             .With(new FontManagerOptions
             {
@@ -89,10 +96,9 @@ class Program
             .WithDeveloperTools()
 #endif
             .UsePlatformDetect()
-            .AfterPlatformServicesSetup(_ =>
+            .UseOverlayAssetLoader(overlay =>
             {
                 var appAssembly = typeof(App).Assembly;
-                var assemblyName = appAssembly.GetName().Name!;
                 var appAssemblyDirectory = Path.GetDirectoryName(appAssembly.Location);
 
                 if (string.IsNullOrEmpty(appAssemblyDirectory))
@@ -102,51 +108,28 @@ class Program
                     ? Path.Combine(appAssemblyDirectory, "..", "Resources", "Assets")
                     : Path.Combine(appAssemblyDirectory, "Assets");
 
-                var fallback = new StandardAssetLoader(appAssembly);
-
-                var overlay = new OverlayAssetLoader(
-                    fallback,
-                    appAssembly,
-                    assemblyName: assemblyName,
-                    avaresPrefix: "/Assets/",
-                    physicalRoot: assetRoot);
-
-                BindAssetLoader(overlay);
+                overlay.RegisterDirectoryOverride(appAssembly, "/Assets/", assetRoot);
             })
             .LogToHostSink();
 
         return r.StartWithClassicDesktopLifetime(args);
     }
     
+    private static void ConfigurePlatformServices(IServiceCollection services)
+    {
+        services.AddSingleton<IAccentPickerService, DesktopAccentPickerService>();
+#if Platforms_Windows
+        services.AddSingleton<IScreenshotService, ScreenshotService>();
+#endif
+#if Platforms_Windows || Platforms_Linux || Platforms_MacOs
+        services.AddSingleton<IDesktopAccentImageSource, DesktopAccentImageSource>();
+#endif
+    }
+
     // AppBuilder for designer
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
         .UsePlatformDetect()
         .LogToHostSink();
-
-    private static void BindAssetLoader(IAssetLoader assetLoader)
-    {
-        const BindingFlags flags = BindingFlags.Public
-                                   | BindingFlags.NonPublic
-                                   | BindingFlags.Static
-                                   | BindingFlags.Instance;
-
-        var locatorType = typeof(AvaloniaLocator);
-        var locator = locatorType.GetProperty("CurrentMutable", flags)?.GetValue(null)
-                      ?? throw new InvalidOperationException("Unable to get AvaloniaLocator.CurrentMutable.");
-
-        var bindMethod = locatorType.GetMethod("Bind", flags)?.MakeGenericMethod(typeof(IAssetLoader))
-                         ?? throw new InvalidOperationException("Unable to get AvaloniaLocator.Bind<T>().");
-
-        var registration = bindMethod.Invoke(locator, null)
-                           ?? throw new InvalidOperationException("Unable to bind Avalonia IAssetLoader.");
-
-        var toConstantMethod = registration.GetType()
-                                   .GetMethod("ToConstant", flags)?
-                                   .MakeGenericMethod(typeof(IAssetLoader))
-                               ?? throw new InvalidOperationException("Unable to get AvaloniaLocator.ToConstant<T>().");
-
-        toConstantMethod.Invoke(registration, [assetLoader]);
-    }
 
     static void ActivatePlatforms(out Action postInitCallback, CancellationToken stopToken)
     {
@@ -155,6 +138,7 @@ class Program
         PlatformServices.LauncherService = new LauncherService();
 #if Platforms_Windows
         PlatformServices.WindowPlatformService = new WindowPlatformService();
+        PlatformServices.DeviceInfoService = new DeviceInfoService();
         PlatformServices.LocationService = new LocationService();
         PlatformServices.DesktopService = new DesktopService();
         PlatformServices.SystemEventsService = new SystemEventsService();
@@ -170,6 +154,7 @@ class Program
 #endif
 #if Platforms_Linux
         var windowPlatformService = new WindowPlatformService(stopToken);
+        PlatformServices.DeviceInfoService = new DeviceInfoService();
         PlatformServices.WindowPlatformService = windowPlatformService;
         PlatformServices.DesktopService = new DesktopService();
         var desktopToastService = new DesktopToastService();
@@ -182,6 +167,7 @@ class Program
 #endif
 #if Platforms_MacOs
         var service = new WindowPlatformServices();
+        PlatformServices.DeviceInfoService = new DeviceInfoService();
         PlatformServices.WindowPlatformService = service;
         PlatformServices.LocationService = new LocationService();
         PlatformServices.DesktopToastService = new DesktopToastService();

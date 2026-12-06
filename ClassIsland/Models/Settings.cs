@@ -28,7 +28,7 @@ using ClassIsland.Services;
 
 namespace ClassIsland.Models;
 
-public class Settings : ObservableRecipient, ILessonControlSettings, INotificationSettings, IGlobalSpeechSettings
+public partial class Settings : ObservableRecipient, ILessonControlSettings, INotificationSettings, IGlobalSpeechSettings
 {
     private int _theme = 2;
     private bool _iscustomBackgroundColorEnabled = false;
@@ -69,6 +69,8 @@ public class Settings : ObservableRecipient, ILessonControlSettings, INotificati
     private string _selectedProfile = "Default.json";
     private bool _isMainWindowVisible = true;
     private bool _isAndroidOverlayEnabled;
+    private string _androidBackgroundImageSource = "";
+    private double _androidBackgroundImageOpacity = 0.1;
     private bool _isWelcomeWindowShowed = false;
     private bool _isReportingEnabled = true;
     private Dictionary<string, string> _releaseChannels = new()
@@ -96,7 +98,7 @@ public class Settings : ObservableRecipient, ILessonControlSettings, INotificati
     private bool _isWallpaperAutoUpdateEnabled = false;
     private int _wallpaperAutoUpdateIntervalSeconds = 60;
     private bool _isFallbackModeEnabled = true;
-    private string _mainWindowFont = MainWindow.DefaultFontFamilyKey;
+    private string _mainWindowFont = MainWindow.PlatformDefaultFontFamilyKey;
     private ObservableDictionary<string, object?> _miniInfoProviderSettings = new();
     private string? _selectedMiniInfoProvider = "d9fc55d6-8061-4c21-b521-6b0532ff735f";
     private WeatherInfo _lastWeatherInfo = new();
@@ -245,6 +247,19 @@ public class Settings : ObservableRecipient, ILessonControlSettings, INotificati
     {
         get => _isAndroidOverlayEnabled;
         set => SetProperty(ref _isAndroidOverlayEnabled, value);
+    }
+
+    public string AndroidBackgroundImageSource
+    {
+        get => _androidBackgroundImageSource;
+        set => SetProperty(ref _androidBackgroundImageSource, value);
+    }
+
+    public double AndroidBackgroundImageOpacity
+    {
+        get => _androidBackgroundImageOpacity;
+        set => SetProperty(ref _androidBackgroundImageOpacity,
+            double.IsFinite(value) ? Math.Clamp(value, 0, 1) : 0.1);
     }
 
     [SettingsInfo("显示主界面", "\uEFBF", order: 1)]
@@ -986,6 +1001,12 @@ public class Settings : ObservableRecipient, ILessonControlSettings, INotificati
 
     #region Appearence
 
+    [ObservableProperty] private bool _isMainWindowThemeOverrideEnabled;
+    [ObservableProperty] private int _mainWindowTheme;
+    [ObservableProperty] private bool _isMainWindowColorSourceOverrideEnabled;
+    [ObservableProperty] private int _mainWindowColorSource = 1;
+    [ObservableProperty] private Color _mainWindowPrimaryColor = Colors.DeepSkyBlue;
+
     [SettingsInfo("应用主题", "\uE5CB", enums:["跟随系统", "明亮", "黑暗"], order: 1)]
     public int Theme
     {
@@ -1040,13 +1061,40 @@ public class Settings : ObservableRecipient, ILessonControlSettings, INotificati
             if (Equals(value, _wallpaperColorPlatte)) return;
             _wallpaperColorPlatte = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(SelectedPlatte));
         }
     }
 
     [JsonIgnore]
-    public Color SelectedPlatte => WallpaperColorPlatte.Count < Math.Max(SelectedPlatteIndex, 0) + 1
+    public Color SelectedPlatte => SelectedPlatteIndex < 0 || SelectedPlatteIndex >= WallpaperColorPlatte.Count
         ? Colors.DodgerBlue
         : WallpaperColorPlatte[SelectedPlatteIndex];
+
+    internal void SetExtractedAccent(Color color, Action save)
+    {
+        var palette = _wallpaperColorPlatte;
+        var index = _selectedPlatteIndex;
+        if (index == 0 && palette.Count == 1 && palette[0] == color)
+            return;
+
+        _wallpaperColorPlatte = [color];
+        _selectedPlatteIndex = 0;
+        try
+        {
+            save();
+        }
+        catch
+        {
+            _wallpaperColorPlatte = palette;
+            _selectedPlatteIndex = index;
+            throw;
+        }
+
+        OnPropertyChanged(nameof(WallpaperColorPlatte));
+        if (index != 0)
+            OnPropertyChanged(nameof(SelectedPlatteIndex));
+        OnPropertyChanged(nameof(SelectedPlatte));
+    }
 
     public int SelectedPlatteIndex
     {
@@ -1056,6 +1104,7 @@ public class Settings : ObservableRecipient, ILessonControlSettings, INotificati
             if (value == _selectedPlatteIndex) return;
             _selectedPlatteIndex = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(SelectedPlatte));
         }
     }
 
@@ -1546,6 +1595,17 @@ public class Settings : ObservableRecipient, ILessonControlSettings, INotificati
             OnPropertyChanged();
         }
     }
+
+    public string NotificationEffectId
+    {
+        get;
+        set
+        {
+            if (value == field) return;
+            field = value;
+            OnPropertyChanged();
+        }
+    } = "classisland.ripple";
 
     public double NotificationEffectRenderingScale
     {

@@ -10,6 +10,7 @@ using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Metadata;
+using Avalonia.Data.Converters;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Markup.Xaml;
@@ -37,6 +38,8 @@ public partial class WindowViewHost : MyWindow, IViewHost
 
     public IReadOnlyCollection<ViewBase> ActivatedViews => ActivatedViewSet;
 
+    public IReadOnlyCollection<ViewBase> DrawerActivatedViews => DrawerHost.ActivatedViews;
+
     private bool _isShowed = false;
 
     private bool _isWindowLoaded = false;
@@ -44,6 +47,10 @@ public partial class WindowViewHost : MyWindow, IViewHost
     private TaskCompletionSource? _windowLoadedCompletionSource;
 
     private bool _hasLoadedInitialContent = false;
+
+    public bool IsDrawerOpen => DrawerHost.IsOpen;
+
+    public ViewBase? CurrentDrawerView => DrawerHost.CurrentView;
 
     private bool _isClosed = false;
 
@@ -60,6 +67,7 @@ public partial class WindowViewHost : MyWindow, IViewHost
     private ViewBase? _currentView;
 
     public ViewBase? CurrentView => _currentView;
+    bool IViewHost.CanGoBack => !NavigationPage.IsNavigating;
 
     private IDisposable? _currentViewHostPositionObserver;
 
@@ -80,6 +88,9 @@ public partial class WindowViewHost : MyWindow, IViewHost
 
     private static readonly TimeSpan ContentLoadingProgressRingFadeOutDuration = TimeSpan.FromMilliseconds(200);
 
+    public static FuncValueConverter<double, Thickness> TitleBarHeightToMarginConverter { get; } =
+        new(height => new Thickness(0, height, 0, 0));
+
     public static readonly DirectProperty<WindowViewHost, double> InlineHeaderHeightProperty = AvaloniaProperty.RegisterDirect<WindowViewHost, double>(
         nameof(InlineHeaderHeight), o => o.InlineHeaderHeight, (o, v) => o.InlineHeaderHeight = v);
 
@@ -97,6 +108,7 @@ public partial class WindowViewHost : MyWindow, IViewHost
         Closed += OnClosed;
         Loaded += WindowViewHost_OnLoaded;
         PositionChanged += OnPositionChanged;
+        DrawerHost.Owner = this;
     }
 
     private void WindowViewHost_OnLoaded(object? sender, RoutedEventArgs e)
@@ -153,6 +165,7 @@ public partial class WindowViewHost : MyWindow, IViewHost
 
         _isHostContentPreparedForDetach = true;
         SetCurrentView(null);
+        DrawerHost.Release();
         NavigationPage.Popped -= NavigationPage_OnPopped;
 
         foreach (var icon in NavigationPage.GetVisualDescendants()
@@ -178,25 +191,29 @@ public partial class WindowViewHost : MyWindow, IViewHost
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         var view = _currentView ?? ActivatedViewSet.LastOrDefault();
-        if (view == null)
-        {
-            return;
-        }
-
         var isCancelable = e.CloseReason is not (WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown);
-        if (!view.ViewDeactivating(e.CloseReason, e.IsProgrammatic, isCancelable) && isCancelable)
+        if (!DrawerHost.CanCloseViews(e.CloseReason, e.IsProgrammatic, isCancelable))
         {
             e.Cancel = true;
             return;
         }
 
-        foreach (var activatedView in ActivatedViewSet.ToArray())
+        if (view != null && !view.ViewDeactivating(e.CloseReason, e.IsProgrammatic, isCancelable) && isCancelable)
         {
-            if (!ReferenceEquals(activatedView, view))
+            e.Cancel = true;
+            return;
+        }
+
+        if (view != null)
+        {
+            foreach (var activatedView in ActivatedViewSet.ToArray())
             {
-                activatedView.ViewDeactivating(e.CloseReason, e.IsProgrammatic, false);
+                if (!ReferenceEquals(activatedView, view))
+                {
+                    activatedView.ViewDeactivating(e.CloseReason, e.IsProgrammatic, false);
+                }
+                activatedView.ViewDeactivated();
             }
-            activatedView.ViewDeactivated();
         }
 
         ActivatedViewSet.Clear();
@@ -664,6 +681,11 @@ public partial class WindowViewHost : MyWindow, IViewHost
 
     private void Show(IViewHost? owner, bool modal)
     {
+        if (owner is DrawerNavigationHost drawerHost)
+        {
+            owner = drawerHost.Owner;
+        }
+
         if (owner is WindowViewHost host)
         {
             PreShow();
@@ -839,6 +861,11 @@ public partial class WindowViewHost : MyWindow, IViewHost
 
     public async Task<bool> HideView(ViewBase view)
     {
+        if (DrawerActivatedViews.Contains(view))
+        {
+            return await DrawerHost.HideView(view);
+        }
+
         if (!ActivatedViewSet.Contains(view))
         {
             throw new InvalidOperationException("视图必须已经激活才能隐藏。");
@@ -861,6 +888,47 @@ public partial class WindowViewHost : MyWindow, IViewHost
 
         return !ActivatedViewSet.Contains(view);
     }
+
+    public async Task ShowDrawer(ViewBase view, DrawerOptions? options = null)
+    {
+        if (IsDrawerOpen)
+        {
+            throw new InvalidOperationException("当前视图宿主已有打开的抽屉。");
+        }
+        if (_isClosed)
+        {
+            throw new InvalidOperationException("视图宿主已关闭，无法打开抽屉。");
+        }
+        if (view.AssociatedViewHost != null)
+        {
+            throw new InvalidOperationException("视图已被激活，不能再次打开。");
+        }
+        if (!_isShowed)
+        {
+            PreShow(view);
+            Show();
+        }
+
+        await DrawerHost.ShowDrawer(view, options);
+    }
+
+    public async Task PushDrawerView(ViewBase view)
+    {
+        if (!IsDrawerOpen)
+        {
+            throw new InvalidOperationException("当前视图宿主没有打开的抽屉。");
+        }
+        if (view.AssociatedViewHost != null)
+        {
+            throw new InvalidOperationException("视图已被激活，不能再次推入抽屉。");
+        }
+
+        await DrawerHost.PushDrawerView(view);
+    }
+
+    public Task<bool> NavigateDrawerBack() => DrawerHost.NavigateDrawerBack();
+
+    public Task<bool> HideDrawer() => DrawerHost.HideDrawer();
 
     private void NavigationPage_OnPopped(object? sender, NavigationEventArgs e)
     {
